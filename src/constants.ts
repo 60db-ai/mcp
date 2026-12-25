@@ -170,6 +170,14 @@ export const AGENT_MAX_TOOLS = 16;
 export const AGENT_TOOL_DESCRIPTION_MAX_LENGTH = 500;
 export const AGENT_LIST_DEFAULT_LIMIT = 20;
 export const AGENT_LIST_MAX_LIMIT = 100;
+export const SIM_MAX_CONCURRENCY = 20;
+export const SIM_LIST_MAX_LIMIT = 50;
+export const SIM_FIX_SCRIPT_MAX_LENGTH = 64000;
+export const AGENT_BUILDER_DESCRIPTION_MAX_LENGTH = 2000;
+export const AGENT_BUILDER_TEXT_MAX_LENGTH = 50000;
+export const AGENT_BUILDER_MAX_FILES = 5;
+export const AGENT_BUILDER_MAX_FILE_BYTES = 20 * 1024 * 1024;
+export const AGENT_BUILDER_EXTENSIONS = ["pdf", "doc", "docx", "txt", "md", "rtf", "html", "htm", "csv", "xlsx", "pptx"] as const;
 export const AGENT_CALL_STATUSES = ["queued", "dialing", "in_progress", "completed", "failed"] as const;
 
 // Call analysis (analyzers) limits (mirror the backend validation)

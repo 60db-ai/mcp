@@ -52,6 +52,12 @@ import {
   AGENT_LIST_DEFAULT_LIMIT,
   AGENT_LIST_MAX_LIMIT,
   AGENT_CALL_STATUSES,
+  SIM_MAX_CONCURRENCY,
+  SIM_LIST_MAX_LIMIT,
+  SIM_FIX_SCRIPT_MAX_LENGTH,
+  AGENT_BUILDER_DESCRIPTION_MAX_LENGTH,
+  AGENT_BUILDER_TEXT_MAX_LENGTH,
+  AGENT_BUILDER_MAX_FILES,
   DIALER_LOGS_MAX_LIMIT,
   DIALER_LOGS_DEFAULT_LIMIT,
   DIALER_RECORDINGS_MAX_LIMIT,
@@ -940,7 +946,15 @@ const AgentCallSettingsShape = {
   voice_similarity: z.number().int().min(0).max(100).nullable().optional(),
   speech_terms: z.array(z.string().min(1).max(80)).max(100).optional().describe("Words/names to recognize accurately"),
   dtmf: z.boolean().optional().describe("Keypad tones: the agent can press and collect keys"),
-  latency_optimizer: z.boolean().optional().describe("Beta: the agent starts answering sooner, at a little more processing per reply")
+  greeting_protection_ms: z.number().int().min(0).max(15000).optional().describe("Keep the opening line playing through ordinary caller speech for at most this many ms (0 = normal barge-in)"),
+  knowledge_min_words: z.number().int().min(1).max(10).optional().describe("Caller turns with fewer words are not searched in the knowledge base"),
+  transfer_ring_secs: z.number().int().min(5).max(60).optional().describe("Phone calls: how long each transfer number rings before the next is tried (5-60)"),
+  voicemail_message: z.boolean().optional().describe("Phone calls: leave a message on voicemail instead of hanging up"),
+  voicemail_text: z.string().trim().min(1).max(600).regex(/^[^\r\n]*$/, "Must be one line").optional().describe("Exact one-line voicemail words (voicemail_message alone lets the model write them)"),
+  latency_optimizer: z.boolean().optional().describe("Beta: the agent starts answering sooner, at a little more processing per reply"),
+  human_style: z.boolean().optional().describe("Spoken phrasing with fillers and loose grammar"),
+  background_sound: z.string().regex(/^[a-z0-9_-]{1,32}$/).nullable().optional().describe("Quiet loop under a phone call; null turns it off. A stored agent default needs this when background_volume is set"),
+  background_volume: z.number().min(0).max(1).nullable().optional().describe("Volume of background_sound, 0 to 1")
 };
 
 const AgentSentimentsSchema = z.array(z.object({
@@ -969,7 +983,26 @@ const AgentWritableShape = {
   knowledge_collection_id: z.string().uuid().nullable().optional().describe("Smart Memory workspace collection used as the agent's knowledge base"),
   sentiments: AgentSentimentsSchema.optional(),
   transfer_targets: AgentTransferTargetsSchema.optional(),
-  call_defaults: AgentCallDefaultsSchema.optional().describe("Default per-call settings; overridable per call")
+  call_defaults: AgentCallDefaultsSchema.optional().describe("Default per-call settings; overridable per call"),
+  integration_tools: z.array(z.object({
+    connection_id: z.string().uuid().describe("Integration connection ID (sixtydb_agents_integrations_list)"),
+    tool: z.string().min(1).max(200).describe("Tool name from sixtydb_agents_integrations_list_tools")
+  }).strict()).max(AGENT_MAX_TOOLS).optional()
+    .describe("Tools from workspace integrations the agent may call (counts toward the 16-tool limit with tools)"),
+  require_zero_retention: z.boolean().optional().describe("Only use providers that keep no call data"),
+  auto_speech_terms: z.array(z.string().trim().min(1).max(80)).max(200).optional()
+    .describe("Which of call_defaults.speech_terms were found in the instructions (only terms also in speech_terms are kept)"),
+  sheet_autofill: z.object({
+    enabled: z.boolean(),
+    connection_id: z.string().uuid().describe("Google Sheets integration connection ID"),
+    spreadsheet_id: z.string().trim().min(1).max(500).describe("Spreadsheet ID or its URL"),
+    spreadsheet_name: z.string().trim().max(200).optional(),
+    sheet: z.string().trim().min(1).max(100).describe("Tab name"),
+    columns: z.array(z.object({
+      name: z.string().trim().min(1).max(100).describe("Column header"),
+      prompt: z.string().trim().max(300).optional().describe("What to fill in from the call")
+    }).strict()).min(1).max(26)
+  }).strict().nullable().optional().describe("After-call Google Sheets row: which sheet and what goes in each column. null removes it")
 };
 
 export const AgentsListSchema = z.object({
@@ -1062,6 +1095,224 @@ export const AgentsListPhoneLinesSchema = z.object({
   response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
 }).strict();
 export type AgentsListPhoneLinesParams = z.infer<typeof AgentsListPhoneLinesSchema>;
+
+// ─ Agent simulations (testing / evals) ─────────────────────
+
+const SimRunIdSchema = z.string().min(1).max(128).describe("Simulation run ID from sixtydb_agents_start_simulation or sixtydb_agents_list_simulations");
+const SimPrioritySchema = z.enum(["manual", "ci"]).default("manual")
+  .describe("Queue priority. 'ci' is for API keys only; dashboard (JWT) users must use 'manual'");
+const SimBaseHashSchema = z.string().regex(/^[0-9a-fA-F]{64}$/, "64 hex characters").describe("base_hash returned by sixtydb_agents_suggest_fix");
+const SimFixScriptSchema = z.string().min(1).max(SIM_FIX_SCRIPT_MAX_LENGTH).describe("The script text to save (the 'after' or 'before' text from sixtydb_agents_suggest_fix)");
+const SimMetricSourceSchema = z.enum(["production", "simulation", "test"]);
+const SimRunControls = {
+  priority: SimPrioritySchema,
+  max_concurrency: z.number().int().min(1).max(SIM_MAX_CONCURRENCY).optional().describe("Parallel calls (1-20)"),
+  max_calls: z.number().int().min(1).optional().describe("Stop after this many calls"),
+  max_minutes: z.number().int().min(1).optional().describe("Stop after this many minutes"),
+  max_credits: z.number().gt(0).optional().describe("Credit ceiling for the run. Defaults to estimated_credits_per_call x calls"),
+  estimated_credits_per_call: z.number().gt(0).optional().describe("Your estimate of credits per call (server assumes 500 when omitted)"),
+  baseline_run_id: z.string().max(128).optional().describe("Earlier run to compare this one against")
+};
+
+export const AgentsListSimulationsSchema = z.object({
+  agent_id: AgentIdSchema,
+  limit: z.number().int().min(1).max(SIM_LIST_MAX_LIMIT).default(AGENT_LIST_DEFAULT_LIMIT),
+  offset: z.number().int().min(0).default(DEFAULT_OFFSET),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsListSimulationsParams = z.infer<typeof AgentsListSimulationsSchema>;
+
+export const AgentsSimulationRunSchema = z.object({
+  run_id: SimRunIdSchema,
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsSimulationRunParams = z.infer<typeof AgentsSimulationRunSchema>;
+
+export const AgentsEstimateSimulationSchema = z.object({
+  agent_id: AgentIdSchema,
+  scenarios: z.number().int().min(1).max(50).default(12),
+  repeats: z.number().int().min(1).max(100).default(1),
+  priority: SimPrioritySchema,
+  max_calls: z.number().int().min(1).optional(),
+  max_credits: z.number().gt(0).optional().describe("Credit ceiling to check; requires estimated_credits_per_call"),
+  estimated_credits_per_call: z.number().gt(0).optional().describe("Required when max_credits is given"),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsEstimateSimulationParams = z.infer<typeof AgentsEstimateSimulationSchema>;
+
+export const AgentsStartSimulationSchema = z.object({
+  agent_id: AgentIdSchema,
+  mode: z.enum(["generate", "custom"]).describe("'generate' makes scenarios automatically; 'custom' runs the scenario you pass"),
+  count: z.number().int().min(9).max(50).default(12).describe("generate only: number of scenarios (9-50)"),
+  sample_rate: z.union([z.literal(8000), z.literal(16000), z.literal(24000)]).optional().describe("generate only: audio sample rate"),
+  scenario: z.object({}).passthrough().optional().describe("custom only (required then): scenario object with 'steps' and 'checks'"),
+  repeats: z.number().int().min(1).max(100).default(1),
+  ...SimRunControls,
+  confirm: z.boolean().default(false)
+    .describe("Must be true to actually start. A simulation spends AI credits."),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsStartSimulationParams = z.infer<typeof AgentsStartSimulationSchema>;
+
+export const AgentsControlSimulationSchema = z.object({
+  run_id: SimRunIdSchema,
+  action: z.enum(["pause", "resume", "cancel"]).describe("resume needs an active plan"),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsControlSimulationParams = z.infer<typeof AgentsControlSimulationSchema>;
+
+export const AgentsRerunSimulationSchema = z.object({
+  run_id: SimRunIdSchema,
+  agent: z.literal("current").optional().describe("'current' replays against the agent as it is now. Omit to use draft_id"),
+  draft_id: z.string().max(128).optional().describe("Draft to replay against. Required when agent is not set; not allowed when it is (checked by the tool)"),
+  repeats: z.number().int().min(1).max(10).optional(),
+  ...SimRunControls,
+  confirm: z.boolean().default(false)
+    .describe("Must be true to actually re-run. A simulation spends AI credits."),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsRerunSimulationParams = z.infer<typeof AgentsRerunSimulationSchema>;
+
+export const AgentsSuggestFixSchema = z.object({
+  run_id: SimRunIdSchema,
+  confirm: z.boolean().default(false)
+    .describe("Must be true to actually generate the fix. It costs one paid model request."),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsSuggestFixParams = z.infer<typeof AgentsSuggestFixSchema>;
+
+export const AgentsSaveFixSchema = z.object({
+  run_id: SimRunIdSchema,
+  base_hash: SimBaseHashSchema,
+  script: SimFixScriptSchema,
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsSaveFixParams = z.infer<typeof AgentsSaveFixSchema>;
+
+export const AgentsListEvalsSchema = z.object({
+  agent_id: AgentIdSchema,
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsListEvalsParams = z.infer<typeof AgentsListEvalsSchema>;
+
+export const AgentsGetMetricsSchema = z.object({
+  agent_id: AgentIdSchema,
+  source: SimMetricSourceSchema.describe("Where the calls came from"),
+  agent_version: z.number().int().min(1).describe("Agent version number"),
+  from: z.number().int().min(0).optional().describe("Window start (unix seconds)"),
+  to: z.number().int().min(0).optional().describe("Window end (unix seconds)"),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsGetMetricsParams = z.infer<typeof AgentsGetMetricsSchema>;
+
+export const AgentsCompareMetricsSchema = z.object({
+  agent_id: AgentIdSchema,
+  source: SimMetricSourceSchema.describe("Where the calls came from"),
+  version_a: z.number().int().min(1),
+  version_b: z.number().int().min(1),
+  from: z.number().int().min(0).optional().describe("Window start (unix seconds)"),
+  to: z.number().int().min(0).optional().describe("Window end (unix seconds)"),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsCompareMetricsParams = z.infer<typeof AgentsCompareMetricsSchema>;
+
+// ─ Agent integrations (third-party connections) ────────────
+
+const IntegrationIdSchema = z.string().uuid().describe("Integration connection ID (UUID) from sixtydb_agents_integrations_list");
+const IntegrationFieldsSchema = z.record(z.union([z.string().max(4096), z.object({}).passthrough(), z.array(z.unknown())]))
+  .describe("Provider-specific fields keyed by field name (see sixtydb_agents_integrations_catalog for each provider's fields). Text values, or JSON objects for a webhook's parameters/body template");
+
+export const AgentsIntegrationsSimpleSchema = z.object({
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsIntegrationsSimpleParams = z.infer<typeof AgentsIntegrationsSimpleSchema>;
+
+export const AgentsIntegrationIdSchema = z.object({
+  id: IntegrationIdSchema,
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsIntegrationIdParams = z.infer<typeof AgentsIntegrationIdSchema>;
+
+export const AgentsIntegrationConfirmIdSchema = z.object({
+  id: IntegrationIdSchema,
+  confirm: z.boolean().default(false)
+    .describe("Must be true to proceed. Without it the tool does nothing and explains the consequence."),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsIntegrationConfirmIdParams = z.infer<typeof AgentsIntegrationConfirmIdSchema>;
+
+export const AgentsIntegrationsConnectSchema = z.object({
+  provider: z.string().min(1).max(40).describe("Provider key from sixtydb_agents_integrations_catalog"),
+  name: z.string().trim().min(1).max(64).optional().describe("Connection name (defaults to the provider's name)"),
+  fields: IntegrationFieldsSchema.default({}),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsIntegrationsConnectParams = z.infer<typeof AgentsIntegrationsConnectSchema>;
+
+export const AgentsIntegrationsUpdateSchema = z.object({
+  id: IntegrationIdSchema,
+  name: z.string().trim().min(1).max(64).optional(),
+  fields: IntegrationFieldsSchema.optional(),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsIntegrationsUpdateParams = z.infer<typeof AgentsIntegrationsUpdateSchema>;
+
+export const AgentsIntegrationsAssignAgentsSchema = z.object({
+  id: IntegrationIdSchema,
+  agents: z.array(z.object({
+    agent_id: z.string().trim().min(1).max(64).describe("Agent ID from sixtydb_agents_list"),
+    tools: z.array(z.string().trim().min(1).max(64)).max(AGENT_MAX_TOOLS).optional()
+      .describe("Tool names of this connection to give the agent (sixtydb_agents_integrations_list_tools); empty removes them")
+  }).strict()).min(1).max(200).describe("The complete set of agents that hold this connection's tools"),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsIntegrationsAssignAgentsParams = z.infer<typeof AgentsIntegrationsAssignAgentsSchema>;
+
+export const AgentsIntegrationsRunActionSchema = z.object({
+  id: IntegrationIdSchema,
+  action: z.string().min(1).max(64).describe("Action name from sixtydb_agents_integrations_list_tools"),
+  arguments: z.record(z.unknown()).optional().describe("Action arguments (max 8 KB of JSON)"),
+  confirm: z.boolean().default(false)
+    .describe("Must be true to actually run. The action runs live against the provider and may write (send a message, open a ticket)."),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsIntegrationsRunActionParams = z.infer<typeof AgentsIntegrationsRunActionSchema>;
+
+export const AgentsIntegrationsOauthStartSchema = z.object({
+  provider: z.string().min(1).max(40).describe("OAuth provider key from sixtydb_agents_integrations_catalog"),
+  name: z.string().trim().min(1).max(64).optional(),
+  connection_id: z.string().uuid().optional().describe("Existing connection to re-authorize"),
+  fields: z.record(z.string().max(256)).default({}).describe("Provider fields collected before sign-in (text, max 256 chars each)"),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsIntegrationsOauthStartParams = z.infer<typeof AgentsIntegrationsOauthStartSchema>;
+
+export const AgentsIntegrationsRequestSchema = z.object({
+  name: z.string().trim().min(1).max(120).describe("Name of the integration you want added"),
+  details: z.string().trim().max(2000).optional().describe("What you need it to do"),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsIntegrationsRequestParams = z.infer<typeof AgentsIntegrationsRequestSchema>;
+
+// ─ Agent builder (AI-drafted agents) ───────────────────────
+
+export const AgentsBuilderCreateDraftSchema = z.object({
+  description: z.string().trim().min(1).max(AGENT_BUILDER_DESCRIPTION_MAX_LENGTH).describe("What the agent should do, in plain words"),
+  direction: z.enum(["inbound", "outbound"]).describe("Whether the agent answers calls or makes them"),
+  language: z.string().toLowerCase().regex(/^[a-z]{2,3}$/).optional().describe("Main language code, e.g. 'en', 'hi'"),
+  text: z.string().max(AGENT_BUILDER_TEXT_MAX_LENGTH).optional().describe("Pasted text the agent should know (price list, FAQ, policies)"),
+  website_url: z.string().trim().max(2048).optional().describe("Public website to read for facts about the business"),
+  file_paths: z.array(z.string().min(1)).max(AGENT_BUILDER_MAX_FILES).optional()
+    .describe("Up to 5 absolute local paths (pdf, doc, docx, txt, md, rtf, html, htm, csv, xlsx, pptx; 20 MB each). Not available on the hosted server"),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsBuilderCreateDraftParams = z.infer<typeof AgentsBuilderCreateDraftSchema>;
+
+export const AgentsBuilderGetDraftSchema = z.object({
+  draft_id: z.string().min(1).max(128).describe("Draft ID from sixtydb_agents_builder_create_draft"),
+  response_format: ResponseFormatSchema.default(ResponseFormat.MARKDOWN)
+}).strict();
+export type AgentsBuilderGetDraftParams = z.infer<typeof AgentsBuilderGetDraftSchema>;
 
 // ─ Call analysis (analyzers) ───────────────────────────────
 

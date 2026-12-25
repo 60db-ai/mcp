@@ -4,7 +4,7 @@
  *
  *   npm run build && node scripts/smoke-test-agents-tools-offline.mjs
  *
- * Connects an in-memory MCP client to the real server, checks the 11 agents
+ * Connects an in-memory MCP client to the real server, checks the 37 agents
  * tools register with valid schemas, and stubs the axios adapter to verify
  * place_call without confirm makes NO HTTP call, with confirm sends
  * x-60db-client: mcp, and phone-line SIP details are never shown.
@@ -39,7 +39,11 @@ for (const n of EXPECTED) {
   const t = tools.find((x) => x.name === n);
   check(Boolean(t) && t.inputSchema?.type === "object", `${n} registered with object schema`);
 }
-check(names.filter((n) => n.startsWith("sixtydb_agents_")).length === 11, "exactly 11 agents tools");
+check(names.filter((n) => n.startsWith("sixtydb_agents_")).length === 37, "exactly 37 agents tools");
+const NEW = ["list_simulations", "get_simulation", "estimate_simulation", "start_simulation", "control_simulation", "rerun_simulation", "suggest_fix", "apply_fix", "undo_fix", "list_evals", "get_metrics", "compare_metrics",
+  "integrations_catalog", "integrations_list", "integrations_connect", "integrations_update", "integrations_remove", "integrations_test", "integrations_rotate_secret", "integrations_list_tools", "integrations_assign_agents", "integrations_run_action", "integrations_oauth_start", "integrations_request",
+  "builder_create_draft", "builder_get_draft"];
+for (const n of NEW) check(names.includes(`sixtydb_agents_${n}`), `sixtydb_agents_${n} registered`);
 const place = tools.find((t) => t.name === "sixtydb_agents_place_call");
 check(place.inputSchema.additionalProperties === false, "place_call schema is strict");
 check(place.annotations?.openWorldHint === true, "place_call openWorldHint");
@@ -52,6 +56,17 @@ let r = await client.callTool({ name: "sixtydb_agents_place_call", arguments: ca
 check(requests.length === 0 && /Confirmation required/.test(text(r)), "place_call without confirm: explanation, no HTTP");
 r = await client.callTool({ name: "sixtydb_agents_delete", arguments: { agent_id: UUID } });
 check(requests.length === 0 && /Confirmation required/.test(text(r)), "delete without confirm: no HTTP");
+
+for (const [name, args] of [
+  ["start_simulation", { agent_id: UUID, mode: "generate" }],
+  ["suggest_fix", { run_id: "run1" }],
+  ["integrations_remove", { id: UUID }],
+  ["integrations_rotate_secret", { id: UUID }],
+  ["integrations_run_action", { id: UUID, action: "send" }],
+]) {
+  r = await client.callTool({ name: `sixtydb_agents_${name}`, arguments: args });
+  check(requests.length === 0 && /Confirmation required/.test(text(r)), `${name} without confirm: no HTTP`);
+}
 
 nextResponse = { success: true, data: { id: UUID, status: "queued", direction: "outbound", to: "+14155551234", from: "+1" } };
 r = await client.callTool({ name: "sixtydb_agents_place_call", arguments: { ...callArgs, confirm: true } });

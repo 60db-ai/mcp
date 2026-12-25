@@ -20,6 +20,9 @@ import { registerAuthzTools } from "./tools/authz.js";
 import { registerMusicTools } from "./tools/music.js";
 import { registerDialerTools } from "./tools/dialer.js";
 import { registerAgentsTools } from "./tools/agents.js";
+import { registerAgentSimulationsTools } from "./tools/agent-simulations.js";
+import { registerAgentIntegrationsTools } from "./tools/agent-integrations.js";
+import { registerAgentBuilderTools } from "./tools/agent-builder.js";
 import { registerCallAnalysisTools } from "./tools/call-analysis.js";
 
 export interface CreateServerOptions {
@@ -51,6 +54,9 @@ export function createSixtydbMcpServer(options: CreateServerOptions = {}): McpSe
   registerMusicTools(server, { allowLocalFiles });
   registerDialerTools(server);
   registerAgentsTools(server);
+  registerAgentSimulationsTools(server);
+  registerAgentIntegrationsTools(server);
+  registerAgentBuilderTools(server, { allowLocalFiles });
   registerCallAnalysisTools(server);
 
   return server;

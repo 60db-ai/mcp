@@ -236,7 +236,9 @@ export function registerAgentsTools(server: McpServer): void {
       description: `Create a phone voice agent.
 
 **Required:** \`name\` (unique, max 64), \`script\` (system prompt, max 8000), \`voice_id\`.
-**Optional:** greeting, gender, listen_languages / speak_languages (lowercase codes like "en","hi"), emotion, tools (max 16, need \`tool_webhook_url\`), event_webhook_url, knowledge_collection_id (Smart Memory workspace collection), sentiments (call labels like hot/warm/cold, each {name, description}; omit for positive/negative/neutral; a finished call gets one label in its sentiment field), transfer_targets (call transfer: [{name: "Sales", numbers: ["+91…"]}], max 10; the agent offers transfer_to_<name> and rings the numbers in turn), call_defaults.
+**Optional:** greeting, gender, listen_languages / speak_languages (lowercase codes like "en","hi"), emotion, tools (max 16, need \`tool_webhook_url\`), event_webhook_url, knowledge_collection_id (Smart Memory workspace collection), sentiments (call labels like hot/warm/cold, each {name, description}; omit for positive/negative/neutral; a finished call gets one label in its sentiment field), transfer_targets (call transfer: [{name: "Sales", numbers: ["+91…"]}], max 10; the agent offers transfer_to_<name> and rings the numbers in turn), integration_tools ([{connection_id, tool}] from sixtydb_agents_integrations_*; counts toward the 16-tool limit), require_zero_retention (boolean), auto_speech_terms (string[] max 200), sheet_autofill (after-call Google Sheets row: {enabled, connection_id, spreadsheet_id, spreadsheet_name?, sheet, columns:[{name, prompt?}] 1-26}), call_defaults (speaks_first, start_delay_ms, idle_ms, idle_checkins, max_duration_secs, record, voice_speed, voice_stability, voice_similarity, speech_terms, dtmf, greeting_protection_ms, knowledge_min_words, transfer_ring_secs, voicemail_message, voicemail_text, latency_optimizer, human_style, background_sound, background_volume).
+
+Tip: sixtydb_agents_builder_create_draft can draft the whole payload from a description.
 
 **Returns:** the agent plus a \`webhook_secret\` shown **only once**. Store it: it verifies the \`x-60db-signature\` on tool and event webhooks sent to your server.`,
       inputSchema: AgentsCreateSchema,
@@ -264,7 +266,7 @@ export function registerAgentsTools(server: McpServer): void {
     "sixtydb_agents_update",
     {
       title: "Update a voice agent",
-      description: `Update an agent. Pass \`agent_id\` and any fields to change (at least one); omitted fields stay as they are. \`tools\` replaces the whole list; the agent must keep a \`tool_webhook_url\` while it has tools.`,
+      description: `Update an agent. Pass \`agent_id\` and any fields to change (at least one); omitted fields stay as they are. \`tools\` replaces the whole list; the agent must keep a \`tool_webhook_url\` while it has tools. \`integration_tools\` also replaces its whole list. Other optional fields: require_zero_retention, auto_speech_terms, sheet_autofill (null removes it), and the full call_defaults set (see sixtydb_agents_create).`,
       inputSchema: AgentsUpdateSchema,
       annotations: { title: "Update agent", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },

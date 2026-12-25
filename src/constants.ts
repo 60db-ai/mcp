@@ -177,3 +177,18 @@ export const CALL_ANALYSIS_MAX_URLS_PER_CALL = 50;
 export const CALL_ANALYSIS_MAX_LIMIT = 100;
 export const CALL_ANALYSIS_DEFAULT_LIMIT = 50;
 export const CALL_ANALYSIS_FETCH_BATCH_SIZE = 10;
+
+// Dubbing limits (mirror the backend validation)
+export const DUBBING_MAX_FILE_BYTES = 500 * 1024 * 1024;
+export const DUBBING_MIME_BY_EXTENSION: Record<string, string> = {
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+};
+export const DUBBING_MAX_SEGMENTS = 2000;

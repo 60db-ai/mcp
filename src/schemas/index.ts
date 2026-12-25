@@ -11,6 +11,7 @@ import {
   CALL_ANALYSIS_MAX_URLS_PER_CALL,
   CALL_ANALYSIS_MAX_LIMIT,
   CALL_ANALYSIS_DEFAULT_LIMIT,
+  DUBBING_MAX_SEGMENTS,
   TTS_MAX_TEXT_LENGTH,
   TTS_MIN_SPEED,
   TTS_MAX_SPEED,
@@ -1193,3 +1194,129 @@ export const CallAnalysisUndoAgentFixSchema = z.object({
   response_format: CallAnalysisFormat
 }).strict();
 export type CallAnalysisUndoAgentFixParams = z.infer<typeof CallAnalysisUndoAgentFixSchema>;
+
+// ============================================================================
+// Dubbing
+// ============================================================================
+
+const DubbingFormat = ResponseFormatSchema.default(ResponseFormat.MARKDOWN);
+const DubbingJobIdSchema = z.string().min(1).max(128).describe("Dubbing job ID (UUID)");
+const DubbingLangSchema = z.string().min(2).max(20).describe("Language code, e.g. 'en', 'hi' (see sixtydb_dubbing_list_languages)");
+
+/** Whitelisted synthesis options (the backend drops any other key). */
+const DubbingOptionsSchema = z.object({
+  slot_fit: z.union([z.string(), z.boolean()]).optional(),
+  stability: z.number().optional(),
+  similarity: z.number().optional(),
+  crossfade_ms: z.number().optional(),
+  speed: z.number().optional(),
+  num_step: z.number().optional(),
+  duck_volume: z.number().optional(),
+  model_id: z.string().optional(),
+  synth_backend: z.string().optional(),
+  speaker_voice_map: z.record(z.string(), z.string()).optional()
+    .describe("Voice per detected speaker, e.g. { SPEAKER_00: 'voice-id' } (max 20). Send {} to clear a saved map on re-render"),
+  instruct: z.string().optional(),
+  video_sync: z.boolean().optional(),
+}).strict().describe("Optional synthesis options (only these keys are accepted)");
+
+export const DubbingListLanguagesSchema = z.object({
+  response_format: DubbingFormat
+}).strict();
+export type DubbingListLanguagesParams = z.infer<typeof DubbingListLanguagesSchema>;
+
+export const DubbingListVoicesSchema = z.object({
+  language: z.string().min(2).max(20).optional().describe("Only voices for this language code"),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingListVoicesParams = z.infer<typeof DubbingListVoicesSchema>;
+
+export const DubbingAnalyzeSchema = z.object({
+  source_url: z.string().url().describe("Public media URL (direct file or video platform link) to analyze"),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingAnalyzeParams = z.infer<typeof DubbingAnalyzeSchema>;
+
+export const DubbingGetAnalysisSchema = z.object({
+  id: z.string().min(1).max(128).describe("Analysis ID returned by sixtydb_dubbing_analyze"),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingGetAnalysisParams = z.infer<typeof DubbingGetAnalysisSchema>;
+
+export const DubbingCreateSchema = z.object({
+  source_url: z.string().url().optional().describe("Public media URL. Give exactly one of source_url or file_path"),
+  file_path: z.string().min(1).optional().describe("Absolute local path of an audio/video file (mp4, webm, mov, mkv, mp3, wav, ogg, flac, m4a; max 500 MB). Not available on the hosted server"),
+  target_language: DubbingLangSchema.describe("Language to dub into"),
+  source_language: z.string().min(2).max(20).optional().describe("Source language code; omit to auto-detect"),
+  voice_id: z.string().min(1).max(100).optional().describe("Voice for the dub. Required for mode 'revoice' (one of this workspace's own cloned voices)"),
+  mode: z.enum(["dub", "revoice"]).default("dub").describe("'dub' translates into target_language. 'revoice' keeps the language and re-voices every line (source_language must equal target_language)"),
+  options: DubbingOptionsSchema.optional(),
+  analysis_id: z.string().max(128).optional().describe("Analysis ID from sixtydb_dubbing_analyze for the SAME source_url; reuses its transcript (URL sources only)"),
+  confirm_cost: z.boolean().optional().describe("Set true to accept the cost estimate of a long source (dubbed in windows); the backend answers 409 until then"),
+  confirm: z.boolean().default(false).describe("Must be true to actually start the job. A dub spends credits."),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingCreateParams = z.infer<typeof DubbingCreateSchema>;
+
+export const DubbingListSchema = z.object({
+  limit: z.number().int().min(1).max(100).default(20).describe("Max jobs to return (1-100)"),
+  offset: z.number().int().min(0).default(0).describe("Jobs to skip"),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingListParams = z.infer<typeof DubbingListSchema>;
+
+export const DubbingJobSchema = z.object({
+  id: DubbingJobIdSchema,
+  response_format: DubbingFormat
+}).strict();
+export type DubbingJobParams = z.infer<typeof DubbingJobSchema>;
+
+export const DubbingGetDownloadUrlSchema = z.object({
+  id: DubbingJobIdSchema,
+  file: z.enum(["dubbed", "source"]).default("dubbed").describe("'dubbed' = the finished dub (job must be completed); 'source' = the retained original media"),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingGetDownloadUrlParams = z.infer<typeof DubbingGetDownloadUrlSchema>;
+
+export const DubbingRegenerateChunkSchema = z.object({
+  id: DubbingJobIdSchema,
+  seg_index: z.number().int().min(0).describe("Zero-based index of the line/segment to re-synthesize"),
+  text: z.string().min(1).max(5000).optional().describe("New text for this line; omit to re-synthesize the current text"),
+  confirm: z.boolean().default(false).describe("Must be true to regenerate. This spends credits."),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingRegenerateChunkParams = z.infer<typeof DubbingRegenerateChunkSchema>;
+
+export const DubbingUpdateSegmentsSchema = z.object({
+  id: DubbingJobIdSchema,
+  segments: z.array(z.object({
+    id: z.union([z.string(), z.number()]).optional().describe("Segment id from the job's translated_segments"),
+    start: z.number().min(0).describe("Start time in seconds"),
+    end: z.number().min(0).describe("End time in seconds"),
+    text: z.string().min(1).describe("Translated line to speak (required, non-empty)"),
+    source_text: z.string().optional().describe("Original-language text"),
+    speaker: z.string().nullable().optional().describe("Speaker label, e.g. SPEAKER_00"),
+    speed: z.number().optional().describe("Per-line speaking speed"),
+    delivery: z.string().max(120).optional().describe("Emotion/delivery direction, e.g. 'whispering'"),
+  }).strict()).min(1).max(DUBBING_MAX_SEGMENTS)
+    .describe("The FULL list of segments (replaces all translated segments; get them from sixtydb_dubbing_get)"),
+  voice_id: z.string().min(1).max(100).optional().describe("Switch the job's voice; omit to keep it"),
+  options: DubbingOptionsSchema.optional(),
+  confirm: z.boolean().default(false).describe("Must be true to save and re-render. A re-render spends credits."),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingUpdateSegmentsParams = z.infer<typeof DubbingUpdateSegmentsSchema>;
+
+export const DubbingRetrySchema = z.object({
+  id: DubbingJobIdSchema,
+  confirm: z.boolean().default(false).describe("Must be true to re-run the failed job. It may spend credits."),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingRetryParams = z.infer<typeof DubbingRetrySchema>;
+
+export const DubbingDeleteSchema = z.object({
+  id: DubbingJobIdSchema,
+  confirm: z.boolean().default(false).describe("Must be true to delete. This removes the job, its source and dubbed files permanently."),
+  response_format: DubbingFormat
+}).strict();
+export type DubbingDeleteParams = z.infer<typeof DubbingDeleteSchema>;

@@ -21,6 +21,7 @@ import { registerMusicTools } from "./tools/music.js";
 import { registerDialerTools } from "./tools/dialer.js";
 import { registerAgentsTools } from "./tools/agents.js";
 import { registerCallAnalysisTools } from "./tools/call-analysis.js";
+import { registerDubbingTools } from "./tools/dubbing.js";
 
 export interface CreateServerOptions {
   /**
@@ -52,6 +53,7 @@ export function createSixtydbMcpServer(options: CreateServerOptions = {}): McpSe
   registerDialerTools(server);
   registerAgentsTools(server);
   registerCallAnalysisTools(server);
+  registerDubbingTools(server, { allowLocalFiles });
 
   return server;
 }

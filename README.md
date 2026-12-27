@@ -1,5 +1,7 @@
 # 60db-mcp Server
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-60db-ai-mcp-1f25ca18/badge.svg)](https://www.tensorblock.co/mcp/servers/github-60db-ai-mcp-1f25ca18)
+
 Model Context Protocol (MCP) server for the 60db Voice AI Platform. This server exposes comprehensive tools for text-to-speech, speech-to-text, voice cloning, meeting management, workspace collaboration, and billing operations.
 
 ## Features
